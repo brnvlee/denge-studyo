@@ -9,6 +9,20 @@ with sync_playwright() as pw:
  def fill(a,v):p.locator('input[name='+a+']:visible').first.fill(v)
  def submit():p.locator('dialog form>button').click();p.wait_for_timeout(150)
  def js(s):return p.evaluate(s)
+ import json
+ fixture=dict(students=[dict(id="a",name="Deneme",price=80,debt=20)],
+              payments=[dict(studentId="a",amount=30,date="2025-01-02"),
+                        dict(studentId="b",studentName="Arşiv",amount=50,date="2025-01-03")],
+              otherIncomes=[dict(date="2025-01-04",source="Atölye",amount=10)],
+              expenses=[dict(date="2025-01-04",amount=5,category="c")],
+              expenseCats=[dict(key="c",label="Malzeme")])
+ click('preview')
+ p.locator('[name=old]').set_input_files(dict(name="fixture.json",mimeType="application/json",buffer=json.dumps(fixture).encode()))
+ submit();submit()
+ assert js("demo && people('Arşiv').length===1 && totals(period(mo)).total===8500")
+ assert js("dues(d.students[0].id).balance===2000 && d.tx[2].cat==='Malzeme'")
+ assert not js("read('main')")
+ click('lock')
  click('demo')
  p.screenshot(path='/tmp/denge-test.png')
  for a in ['home','users','cash','chart','more']:

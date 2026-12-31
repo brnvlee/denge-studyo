@@ -372,7 +372,10 @@ function validate(x) {
       "Bu dersler kullanıldı. Önce ilgili ders işlemini düzeltin.",
     );
 }
+let previewSource = null;
 function login() {
+  previewSource = null;
+  mo = month(today());
   last = Date.now();
   d = key = cloud = salt = null;
   rev = 0;
@@ -389,6 +392,8 @@ function login() {
     '<div class="login">' +
     brand +
     '<div class="hero"><small>STÜDYO YÖNETİMİ</small><h1>Güne hazır.</h1><p>Üyelikler, dersler ve kasa tek ekranda.</p></div><div class="card" id="gate">Hazırlanıyor…</div>' +
+    btn("Ödeme Takip yedeğini dene", "preview", "primary") +
+    "<small>JSON dosyanı yalnızca bu cihazda açar. Mevcut kasa değişmez.</small>" +
     btn("Örnek verilerle keşfet", "demo", "soft") +
     "</div>";
   gate();
@@ -655,7 +660,7 @@ const monthInput = () =>
   },
   txLine = (t) =>
     entry(
-      student(t.sid)?.name || t.note || t.type,
+      student(t.sid)?.name || t.source || t.note || t.cat || t.type,
       date(t.date) + " · " + t.type + " #" + t.no + (t.void ? " · İptal" : ""),
       '<b class="' +
         (net(t) < 0 ? "bad" : "good") +
@@ -730,6 +735,7 @@ function home() {
       btn("Gelir ekle", "income"),
       btn("Gider ekle", "expense"),
     ) +
+    (d.legacyInfo ? legacyOverview() : "") +
     card(
       "Bugün · " + date(today()),
       pair(
@@ -785,7 +791,12 @@ function people(f) {
         case "Paketi bitiyor":
           return s.status === "Aktif" && s.end && s.end <= shift(today(), 7);
         case "Son iki ders":
-          return s.status === "Aktif" && remaining(s) <= 2;
+          return (
+            s.status === "Aktif" &&
+            (s.lessons > 0 ||
+              active().some((t) => t.sid === s.id && t.lessons > 0)) &&
+            remaining(s) <= 2
+          );
         case "Kısmi":
           return list.some((b) => b.left && b.left < b.amount);
         case "Gecikmiş":
@@ -878,6 +889,39 @@ function detail(sid) {
         btn("WhatsApp", "wa:" + sid),
         btn("Ekstre", "print"),
       ) +
+      pair(
+        stat(
+          "Toplam net ödeme",
+          money(
+            sum(
+              history.filter((t) => !t.void),
+              net,
+            ),
+          ),
+        ),
+        stat(
+          "Dönem • " + mo,
+          money(
+            sum(
+              history.filter((t) => !t.void && t.date.startsWith(mo)),
+              net,
+            ),
+          ),
+        ),
+      ) +
+      (s.imported ? entry("Ücret", s.plan, money(s.price)) : "") +
+      (s.oldInstallments?.length
+        ? "<h3>Eski taksit geçmişi</h3>" +
+          lines(s.oldInstallments, (b) =>
+            entry(
+              b.note,
+              date(b.date) +
+                " · " +
+                (b.paid ? "Ödendi " + date(b.paidDate) : "Devreden"),
+              money(b.amount),
+            ),
+          )
+        : "") +
       "<h3>Ödeme planı</h3>" +
       lines(list, billLine) +
       "<h3>Hesap hareketleri</h3>" +
@@ -969,8 +1013,15 @@ function render() {
     .map(([k, t]) => btn(ico(k) + t, "go:" + k, tab === k ? "active" : ""))
     .join("");
   main.innerHTML =
-    (demo ? "<small>Örnek kasa • Değişiklikler çıkışta silinir.</small>" : "") +
-    { home, users, cash, chart: reports, more: settings }[tab]();
+    (previewSource
+      ? card(
+          "Yedek denemesi",
+          "<small>Değişiklikler geçici. Kayıt sırasında yalnızca ilk yüklediğiniz veriler alınır.</small>" +
+            actions(btn("Orijinali kasaya kaydet", "keep", "primary")),
+        )
+      : demo
+        ? "<small>Örnek kasa • Değişiklikler çıkışta silinir.</small>"
+        : "") + { home, users, cash, chart: reports, more: settings }[tab]();
   if ($("#month"))
     $("#month").onchange = (e) => {
       if (e.target.value) {
@@ -1132,6 +1183,7 @@ function studentForm(sid, renew = false) {
             obj.plans ??= [];
             obj.plans.push(p);
             obj.plan = p.plan;
+            delete obj.rhythm;
             obj.price = price;
             obj.lessons += p.lessons;
             if (renew) obj.status = "Aktif";
@@ -1505,8 +1557,9 @@ function reports() {
         entry(
           "Yeni / Ayrılan",
           "İlk paket ve arşiv kayıtları",
-          d.students.filter((s) =>
-            (s.plans?.[0]?.start || s.start).startsWith(mo),
+          d.students.filter(
+            (s) =>
+              !s.imported && (s.plans?.[0]?.start || s.start).startsWith(mo),
           ).length +
             " / " +
             d.students.filter((s) => s.leftAt?.startsWith(mo)).length,
@@ -1520,6 +1573,13 @@ function reports() {
         "</div>",
     ) +
     '<div class="grid">' +
+    card(
+      "Diğer gelir kaynakları",
+      groups(
+        a.filter((t) => t.type === "Gelir"),
+        (t) => t.source || t.cat || t.note,
+      ),
+    ) +
     card(
       "Gider dağılımı",
       groups(
@@ -1910,6 +1970,12 @@ async function action(code) {
       download("Denge-" + (k || today()) + ".json", JSON.stringify(box));
       break;
     }
+    case "preview":
+      legacyImport(true);
+      break;
+    case "keep":
+      keepPreview();
+      break;
     case "legacy":
       legacyImport();
       break;
@@ -1978,7 +2044,16 @@ function migrate(old) {
       id: sid,
       name: a.name,
       phone: a.phone || "",
-      plan: "Devreden",
+      imported: true,
+      rhythm: a.rhythm || "aylik",
+      plan:
+        a.rhythm === "paket"
+          ? "Paket"
+          : a.rhythm === "taksit"
+            ? "Taksitli"
+            : "Aylık",
+      oldInstallments: [],
+      originalLessons: a.packageTotal ?? null,
       status: "Aktif",
       start: today(),
       end: "",
@@ -1997,9 +2072,45 @@ function migrate(old) {
         note: "Devreden borç",
       });
   }
+  const currentCount = out.students.length;
+  for (const r of old.payments) {
+    if (map.has(r.studentId)) continue;
+    check(r.studentId, "Öğrenci kimliği eksik.");
+    const sid = id();
+    map.set(r.studentId, sid);
+    out.students.push({
+      id: sid,
+      imported: true,
+      name: String(
+        r.studentName ||
+          "Arşiv kaydı " + (out.students.length - currentCount + 1),
+      ),
+      status: "Arşiv",
+      price: 0,
+      plan: "Geçmiş ödeme",
+      start: r.date,
+      lessons: 0,
+      plans: [],
+      note: "Eski kayıtta yalnızca ödeme geçmişi var.",
+    });
+  }
+  const cats = new Map((old.expenseCats || []).map((c) => [c.key, c.label]));
+  out.legacyInfo = {
+    active: currentCount,
+    archived: out.students.length - currentCount,
+    flags,
+  };
   for (const i of old.installments || []) {
     let sid = map.get(i.studentId);
-    check(sid, "Öğrencisi olmayan taksit var.");
+    const owner = out.students.find((s) => s.id === sid);
+    check(owner?.oldInstallments, "Öğrencisi olmayan taksit var.");
+    owner.oldInstallments.push({
+      note: i.note || "Taksit",
+      date: i.dueDate,
+      amount: cents(i.amount),
+      paid: !!i.paid,
+      paidDate: i.paidDate,
+    });
     let paid = sum(
       old.payments.filter(
         (p) => p.installmentId === i.id && p.studentId === i.studentId,
@@ -2034,7 +2145,11 @@ function migrate(old) {
     [old.otherIncomes || [], "Gelir"],
   ])
     for (let r of list) {
-      let sid = map.get(r.studentId);
+      check(
+        r.amount != null && String(r.amount).trim() !== "",
+        "Tutarı eksik hareket var.",
+      );
+      let sid = type === "Tahsilat" ? map.get(r.studentId) : undefined;
       out.tx.push({
         id: id(),
         no: ++out.seq,
@@ -2049,56 +2164,220 @@ function migrate(old) {
         note: [r.studentName, r.note || r.desc || r.title]
           .filter(Boolean)
           .join(" · "),
-        cat: r.category || "Aktarım",
+        cat: String(
+          cats.get(r.category) || r.category || r.source || "Aktarım",
+        ),
+        source: String(r.source || ""),
+        plan: out.students.find((s) => s.id === sid)?.plan,
+        debtApplied: cents(r.debtApplied),
+        at: r.createdAt,
       });
     }
   validate(out);
   return { out, flags };
 }
-function legacyImport() {
+function legacyOverview() {
+  const tx = period(mo),
+    members = d.students.filter(
+      (s) => s.rhythm === "aylik" && s.status === "Aktif",
+    );
+  const paid = (s) =>
+    sum(
+      tx.filter((t) => t.sid === s.id),
+      net,
+    );
+  return card(
+    "Ödeme Takip · " + mo,
+    entry(
+      "Öğrenci tahsilatı",
+      "İadeler düşüldü",
+      money(
+        sum(
+          tx.filter((t) => t.sid),
+          net,
+        ),
+      ),
+    ) +
+      entry(
+        "Diğer gelirler",
+        "",
+        money(sum(tx.filter((t) => t.type === "Gelir"))),
+      ) +
+      entry("Giderler", "", money(totals(tx).expense)) +
+      "<details><summary>Aylık ücretler · " +
+      money(sum(members, (s) => s.price)) +
+      "</summary><small>Güncel tarife ile seçili ayın ödemeleri karşılaştırılır. Farklar otomatik borç yazılmaz.</small>" +
+      lines(members, (s) =>
+        entry(
+          s.name,
+          "Ücret " +
+            money(s.price) +
+            " · " +
+            (paid(s) === 0
+              ? "Ödeme yok"
+              : paid(s) < s.price
+                ? "Eksik"
+                : paid(s) > s.price
+                  ? "Fazla"
+                  : "Tam"),
+          money(paid(s)),
+          "detail:" + s.id,
+        ),
+      ) +
+      "</details>" +
+      "<details><summary>Aktarım özeti ve kontroller</summary>" +
+      importSummary(d) +
+      "</details>",
+  );
+}
+function importSummary(out) {
+  const rows = out.tx.filter((t) => t.legacy),
+    info = out.legacyInfo;
+  return (
+    "<p>" +
+    info.active +
+    " aktif · " +
+    info.archived +
+    " arşiv · " +
+    rows.length +
+    " hareket</p>" +
+    ["Tahsilat", "Gelir", "Gider"]
+      .map((type) => {
+        const a = rows.filter((t) => t.type === type);
+        return entry(
+          type === "Gelir" ? "Diğer gelir" : type,
+          a.length + " kayıt",
+          money(sum(a)),
+        );
+      })
+      .join("") +
+    entry("Geçmiş net hareket", "", money(totals(rows).total)) +
+    entry("Devreden açık tutar", "İlk yüklemede", money(info.opening)) +
+    "<small>Geçmiş ödemeler açık tutardan tekrar düşülmez. Eski ödeme yöntemleri bilinmiyor olarak gösterilir. Arşivdekiler aktif üye sayılmaz.</small>" +
+    (info.flags.length
+      ? '<p class="bad">Taksit ve ödeme tutarları uyuşmuyor. Kontrol edin.</p>' +
+        info.flags.map((f) => "<p>" + esc(f) + "</p>").join("")
+      : "")
+  );
+}
+function legacyImport(preview = false) {
   check(
-    !d.students.length && !d.tx.length && !d.bills.length,
-    "Aktarım için boş kasa gerekir.",
+    preview || (!d.students.length && !d.tx.length && !d.bills.length),
+    "Kalıcı aktarım için boş kasa gerekir. Çıkış yaparak yedeği geçici olarak deneyebilirsiniz.",
   );
   modal(
-    "Eski uygulamadan aktar",
+    preview ? "Yedekle dene" : "Eski uygulamadan aktar",
     field("old", "Ödeme Takip JSON yedeği", "", "file") +
-      "<p>Yalnızca seçtiğiniz dosya okunur. Eski uygulamada değişiklik yapılmaz.</p>",
+      "<p>Eski uygulamanız değişmez. " +
+      (preview
+        ? "Dosya bu cihazın belleğinde açılır."
+        : "Açık borç ve taksitler ayrı devredilir.") +
+      "</p>",
     async (a) => {
-      let { out, flags } = migrate(JSON.parse(await a.old.text()));
-      let total = totals(out.tx);
+      let raw;
+      try {
+        raw = JSON.parse((await a.old.text()).replace(/^\uFEFF/, ""));
+      } catch {
+        throw Error("Geçerli bir JSON yedeği seçin.");
+      }
+      const { out } = migrate(raw);
+      out.legacyInfo.opening = sum(out.bills);
+      const latest = out.tx
+        .map((t) => t.date)
+        .sort()
+        .at(-1);
       modal(
         "Aktarım kontrolü",
-        "<p>" +
-          out.students.length +
-          " öğrenci · " +
-          out.tx.length +
-          " hareket · " +
-          out.bills.length +
-          " açık kalem</p>" +
-          stat("Geçmiş net hareket", money(total.total)) +
-          stat("Devreden açık tutar", money(sum(out.bills))) +
-          "<p>Eski borç ve açık taksitler ayrı ayrı devredilir. Geçmiş ödemeler bakiyeden tekrar düşülmez. Ödenmiş taksitler yeni plana taşınmaz. Kasa kanalı bilinmeyen ödemeler ayrı gösterilir. Üyelik başlangıcı bugün kabul edilir.</p>" +
-          (flags.length
-            ? '<b class="bad">Kontrol edin · Eski taksit ve ödeme tutarları uyuşmuyor</b>' +
-              flags.map((v) => "<p>" + esc(v) + "</p>").join("")
-            : "") +
-          field("ok", "Tutarları doğruladıysanız AKTAR yazın"),
+        importSummary(out) +
+          (preview ? "" : field("ok", "Onay için AKTAR yazın")),
         (v) => {
-          check(v.ok === "AKTAR");
+          if (preview) {
+            previewSource = structuredClone(out);
+            d = out;
+            demo = true;
+            cloud = null;
+            role = "admin";
+            user = "Deneme";
+            last = Date.now();
+            mo = month(latest || today());
+            tab = "home";
+            dlg.close();
+            render();
+            scrollTo(0, 0);
+            return;
+          }
+          check(v.ok === "AKTAR", "Onay için AKTAR yazın.");
           return commit(
             "Eski kayıtlar aktarıldı",
             (x) => {
-              out.log = x.log;
-              Object.assign(x, out);
+              const studio = x.studio,
+                log = x.log;
+              Object.assign(x, out, { studio, log });
             },
             true,
           );
         },
-        "Boş kasaya aktar",
+        preview ? "Geçici kasada dene" : "Boş kasaya aktar",
       );
     },
     "İncele",
+  );
+}
+function keepPreview() {
+  check(previewSource && demo);
+  modal(
+    "Cihaz kasasına kaydet",
+    importSummary(previewSource) +
+      "<p>Deneme sırasında yaptığınız değişiklikler alınmaz. Yalnızca boş bir cihaz kasasına kaydedilir. Yeni parola kurtarılamaz.</p>" +
+      field(
+        "pass",
+        "Cihaz kasası parolası",
+        "",
+        "password",
+        'minlength="8" required',
+      ) +
+      field("again", "Parola tekrar", "", "password"),
+    async (a) => {
+      check(a.pass === a.again, "Parolalar eşleşmiyor.");
+      let cur = await read("main"),
+        newSalt =
+          cur?.box.salt || b64(crypto.getRandomValues(new Uint8Array(16))),
+        newKey = await derive(a.pass, newSalt);
+      let original = cur ? await openBox(cur.box, newKey) : blank();
+      validate(original);
+      check(
+        !original.students.length &&
+          !original.bills.length &&
+          !original.tx.length &&
+          !original.closed.length &&
+          !original.legacyInfo,
+        "Mevcut kasa dolu. Kayıtlar korunuyor.",
+      );
+      let data = structuredClone(previewSource);
+      data.studio = original.studio;
+      data.log = original.log;
+      data.log.push({
+        msg: "Ödeme Takip aktarıldı",
+        who: "Sahip",
+        time: new Date().toISOString(),
+      });
+      validate(data);
+      salt = newSalt;
+      key = newKey;
+      rev = cur?.rev || 0;
+      await write(await seal(data));
+      rev++;
+      demo = false;
+      previewSource = null;
+      d = data;
+      user = "Sahip";
+      tab = "home";
+      dlg.close();
+      dlg.innerHTML = "";
+      render();
+      toast("Şifreli cihaz kasasına kaydedildi.");
+    },
+    "Şifreli kaydet",
   );
 }
 function reviseBill(sid) {

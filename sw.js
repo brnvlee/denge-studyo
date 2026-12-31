@@ -1,4 +1,4 @@
-const cache = "denge-studyo-1";
+const cache = "denge-studyo-2";
 const urls = [
   "./",
   "index.html",
